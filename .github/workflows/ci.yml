@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install FFmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "httpx>=0.27.0" "aiosqlite>=0.20.0" "Pillow>=10.0.0" "cryptography>=42.0.0" pytest pytest-asyncio
+      - name: Check UTF-8 without BOM
+        run: |
+          python -X utf8 -c '
+          import pathlib, subprocess, sys
+          files = subprocess.check_output(["git", "ls-files", "-z"]).split(b"\0")
+          bad = [f.decode("utf-8") for f in files if f and pathlib.Path(f.decode("utf-8")).read_bytes().startswith(b"\xef\xbb\xbf")]
+          if bad:
+              print("UTF-8 BOM detected:", bad)
+              sys.exit(1)
+          print("UTF-8 no-BOM check passed")
+          '
+      - name: Run pytest suite
+        run: pytest -p no:cacheprovider -v tests/

@@ -1,0 +1,477 @@
+{
+  "reactive": {
+    "description": "被动观看与对话注入",
+    "hint": "当用户在 QQ 或抖音私信中发送抖音链接、分享口令、QQ 卡片或抖音站内视频卡片时，自动提取并向当前对话注入已核实的视频/图文理解结果。",
+    "type": "object",
+    "items": {
+      "enable": {
+        "description": "启用被动观看",
+        "hint": "关闭后不再自动拦截消息中的抖音链接（手动指令与 LLM 工具仍可使用）。",
+        "type": "bool",
+        "default": true
+      },
+      "auto_inject_on_link": {
+        "description": "识别到抖音链接时自动注入上下文",
+        "hint": "在 LLM 请求前自动观看并注入内容，覆盖通用网页抓取对抖音的空白/拦截提示。",
+        "type": "bool",
+        "default": true
+      },
+      "inject_keyframes_to_chat": {
+        "description": "向当前对话附加代表性关键帧/封面图",
+        "hint": "将少量压缩后的关键帧或图文原图作为临时视觉片段注入当前轮次，帮助对话模型直接看到画面。",
+        "type": "bool",
+        "default": true
+      },
+      "max_chat_keyframes": {
+        "description": "单次对话最多附加关键帧数",
+        "hint": "建议 1~4 张，过多会增加首轮视觉 token 消耗。",
+        "type": "int",
+        "default": 3
+      },
+      "request_timeout_s": {
+        "description": "对话内自动观看超时（秒）",
+        "hint": "超过该时间将放弃本轮预注入，避免阻塞正常聊天回复。",
+        "type": "int",
+        "default": 28
+      },
+      "cache_ttl_hours": {
+        "description": "作品解读缓存有效期（小时）",
+        "hint": "有效期内重复提及同一作品将直接命中 SQLite 缓存。",
+        "type": "int",
+        "default": 24
+      },
+      "ignore_groups": {
+        "description": "忽略群聊中的抖音链接",
+        "hint": "开启后仅在私聊中自动注入抖音观看内容。",
+        "type": "bool",
+        "default": false
+      }
+    }
+  },
+  "extract": {
+    "description": "抓取与媒体抽取参数",
+    "hint": "控制抖音无水印视频/图文下载上限、关键帧采样密度与热评获取策略。",
+    "type": "object",
+    "items": {
+      "prefer_lowbr": {
+        "description": "优先拉取低码率流",
+        "hint": "优先选择 play_addr_lowbr / 低码率 H.264 流，显著降低下载耗时与体积。",
+        "type": "bool",
+        "default": true
+      },
+      "max_video_bytes_mb": {
+        "description": "单视频最大下载体积（MB）",
+        "hint": "超过该字节上限时中止下载并自动降级为元信息与评论理解。",
+        "type": "int",
+        "default": 25
+      },
+      "max_duration_s": {
+        "description": "单视频最大解析时长（秒）",
+        "hint": "超过该时长将跳过重型原生视频直传，按轻量化抽帧或元信息处理。",
+        "type": "int",
+        "default": 120
+      },
+      "analysis_depth": {
+        "description": "默认分析深度",
+        "hint": "lean（极速省 token）/ standard（均衡推荐）/ deep（细节更丰富）。",
+        "type": "string",
+        "options": [
+          "lean",
+          "standard",
+          "deep"
+        ],
+        "default": "standard"
+      },
+      "frames_target": {
+        "description": "关键帧目标抽取张数（0=自动）",
+        "hint": "留 0 自动跟随 analysis_depth 预设（lean=4 / standard=8 / deep=12）；填写正整数则覆盖默认抽帧数。",
+        "type": "int",
+        "default": 0
+      },
+      "frame_max_edge": {
+        "description": "关键帧最大边长像素（0=自动）",
+        "hint": "留 0 自动跟随 analysis_depth 预设（lean=512 / standard=768 / deep=896）；填写正整数则覆盖最大边长。",
+        "type": "int",
+        "default": 0
+      },
+      "max_note_images": {
+        "description": "图文作品最多解析图片数",
+        "hint": "针对多图图文（note）作品，限制单次送入视觉模型的最大图片张数。",
+        "type": "int",
+        "default": 6
+      },
+      "fetch_comments": {
+        "description": "抓取热门评论",
+        "hint": "通过纯 HTTP 公共接口拉取高赞评论以补充梗点与情绪背景。",
+        "type": "bool",
+        "default": true
+      },
+      "comments_count": {
+        "description": "热门评论抓取条数",
+        "hint": "每条作品最多拉取的热门评论数量。",
+        "type": "int",
+        "default": 8
+      }
+    }
+  },
+  "understanding": {
+    "description": "多模态视频理解配置",
+    "hint": "采用「原生 MP4 → 关键帧+音频 → 关键帧+元信息/评论 → 纯元信息」四级自动降级。通过 AstrBot 原生模型卡片选择器指定模型，留空自动跟随当前可用视觉模型。",
+    "type": "object",
+    "items": {
+      "vision_provider_id": {
+        "description": "视频/视觉理解主模型",
+        "hint": "优先用于原生视频及关键帧理解的模型；留空则自动选用当前会话激活模型或首个可用视觉模型。",
+        "type": "string",
+        "_special": "select_provider",
+        "default": ""
+      },
+      "fallback_provider_ids": {
+        "description": "回退模型列表",
+        "hint": "主模型不可用或报错（如 model_not_found/超时）时按顺序尝试的备用视觉/对话模型。",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "_special": "select_providers",
+        "default": []
+      },
+      "stt_provider_id": {
+        "description": "语音转写模型（可选）",
+        "hint": "关键帧降级链路下用于音频转写的 STT 模型；留空则自动使用 AstrBot 默认 STT。",
+        "type": "string",
+        "_special": "select_provider_stt",
+        "default": ""
+      },
+      "try_native_video": {
+        "description": "优先尝试原生 MP4 直传",
+        "hint": "遇到中转站返回 Unsupported MIME type 时会自动无感降级到关键帧路径。",
+        "type": "bool",
+        "default": true
+      },
+      "try_native_audio": {
+        "description": "尝试关键帧+音频联合理解",
+        "hint": "上游拒绝 audio/mp3 时自动降级到纯关键帧+元信息/热评路径。",
+        "type": "bool",
+        "default": true
+      },
+      "max_output_tokens": {
+        "description": "理解输出最大 Token 数",
+        "hint": "Gemini 思考模型建议不低于 2048（默认 4096），避免 thinking token 耗尽导致正文为空。",
+        "type": "int",
+        "default": 4096
+      },
+      "understanding_timeout_s": {
+        "description": "单次理解调用超时（秒）",
+        "hint": "单次多模态理解请求的最大等待秒数。",
+        "type": "int",
+        "default": 45
+      }
+    }
+  },
+  "browser": {
+    "description": "共享隐身浏览器配置",
+    "hint": "全插件共享唯一 Patchright + 系统 Edge 进程（独立配置目录），兼顾抖音私信常驻、自主刷流与原生卡片分享，避免多进程抢占配置目录与内存。",
+    "type": "object",
+    "items": {
+      "enable_browser_fallback": {
+        "description": "允许按需启用浏览器后端",
+        "hint": "用于自主刷推荐流、关键词搜索、抖音私信及极端情况下的详情回退。遇到验证码会直接触发熔断，绝不绕过。",
+        "type": "bool",
+        "default": true
+      },
+      "channel": {
+        "description": "浏览器通道",
+        "hint": "推荐使用系统已安装的 msedge。",
+        "type": "string",
+        "options": [
+          "msedge",
+          "chrome",
+          "chromium"
+        ],
+        "default": "msedge"
+      },
+      "headless": {
+        "description": "无头模式运行",
+        "hint": "Windows 活动桌面会话（Session 1）建议保持 false 以降低风控特征。",
+        "type": "bool",
+        "default": false
+      },
+      "idle_close_seconds": {
+        "description": "空闲自动关闭时间（秒）",
+        "hint": "非私信常驻模式下，浏览器闲置超过该秒数后自动关闭释放内存。",
+        "type": "int",
+        "default": 180
+      },
+      "max_runs_before_recycle": {
+        "description": "单实例最大执行次数",
+        "hint": "达到次数后自动重启浏览器实例防止内存泄漏。",
+        "type": "int",
+        "default": 15
+      },
+      "page_timeout_s": {
+        "description": "页面加载与 XHR 拦截超时（秒）",
+        "hint": "单次页面导航与接口拦截的最大等待时间。",
+        "type": "int",
+        "default": 25
+      }
+    }
+  },
+  "proactive": {
+    "description": "自主刷片与跨端分享矩阵",
+    "hint": "支持 QQ 与抖音私信双通道独立组合（16 种自由搭配），复用同一份 VideoDigest 缓存。默认关闭后台定时巡航，建议自检后再开启。",
+    "type": "object",
+    "items": {
+      "auto_browse_enabled": {
+        "description": "启用后台定时自主刷片",
+        "hint": "安全默认值 false。开启后按间隔自动发现候选作品并按下方矩阵分享。",
+        "type": "bool",
+        "default": false
+      },
+      "interval_minutes": {
+        "description": "自主刷片基准间隔（分钟）",
+        "hint": "两轮自动刷片之间的基准间隔时间。",
+        "type": "int",
+        "default": 180
+      },
+      "jitter_minutes": {
+        "description": "随机抖动幅度（分钟）",
+        "hint": "在基准间隔上下随机增减的分钟数，避免机械整点节奏。",
+        "type": "int",
+        "default": 25
+      },
+      "browse_sources": {
+        "description": "候选发现来源",
+        "hint": "支持 hot_search（纯 HTTP 热榜）、feed（浏览器推荐流）、interest_search（按兴趣词搜索）。",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "default": [
+          "hot_search",
+          "feed"
+        ]
+      },
+      "interests": {
+        "description": "偏好兴趣关键词",
+        "hint": "用于候选初筛加权及 interest_search 搜索主题。",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "max_candidates_per_run": {
+        "description": "单轮最多筛选候选数",
+        "hint": "每轮刷片最多拉取和初筛的候选作品数量。",
+        "type": "int",
+        "default": 5
+      },
+      "daily_share_limit": {
+        "description": "每日主动分享上限",
+        "hint": "每天最多主动推送分享的作品条数；设为 0 表示禁止主动分享（仅观看）。",
+        "type": "int",
+        "default": 2
+      },
+      "daily_watch_limit": {
+        "description": "每日自主观看软上限",
+        "hint": "每天最多执行的视频理解次数上限。",
+        "type": "int",
+        "default": 20
+      },
+      "dry_run": {
+        "description": "演练模式（仅看片不发送）",
+        "hint": "开启后完成发现与理解，但不触发真实推送消息。",
+        "type": "bool",
+        "default": false
+      },
+      "qq_share_mode": {
+        "description": "QQ 通道分享形态",
+        "hint": "off（不发QQ）/ message_only（陪伴文案+可选链接）/ video_only（直发MP4或图文）/ video_and_message（发视频+陪伴文案）。",
+        "type": "string",
+        "options": [
+          "off",
+          "message_only",
+          "video_only",
+          "video_and_message"
+        ],
+        "default": "message_only"
+      },
+      "qq_video_max_mb": {
+        "description": "QQ 直发视频最大体积（MB）",
+        "hint": "超过该体积上限时自动降级为发送封面图 + 抖音链接。",
+        "type": "int",
+        "default": 40
+      },
+      "qq_message_include_url": {
+        "description": "QQ 分享文案附带抖音链接",
+        "hint": "开启后会在 QQ 主动分享文案中附上原始抖音链接；若已在抖音发过卡片或已直发视频，可按需关闭。",
+        "type": "bool",
+        "default": true
+      },
+      "douyin_share_mode": {
+        "description": "抖音私信通道分享形态",
+        "hint": "off（不发抖音）/ card_only（站内悬停分享原生视频卡片）/ message_only（私信陪伴文案+链接）/ card_and_message（原生卡片+私信陪伴评价）。",
+        "type": "string",
+        "options": [
+          "off",
+          "card_only",
+          "message_only",
+          "card_and_message"
+        ],
+        "default": "off"
+      },
+      "douyin_card_fallback_to_link": {
+        "description": "原生卡片分享失败时回退发链接",
+        "hint": "视频页跳转精选或分享弹窗不可用时，自动回退为在抖音私信里发链接文本，防止分享丢失。",
+        "type": "bool",
+        "default": true
+      },
+      "douyin_target_friend_name": {
+        "description": "抖音分享目标好友昵称",
+        "hint": "填写与专用小号互关的目标好友精确抖音昵称，用于视频页原生卡片分享及私信路由。",
+        "type": "string",
+        "default": ""
+      },
+      "douyin_target_user_id": {
+        "description": "抖音私信目标用户 UID（可选）",
+        "hint": "留空则自动从 private_companion 的 douyin 平台已绑定目标中发现；填写后用于精准定向投递。",
+        "type": "string",
+        "default": ""
+      },
+      "cross_channel_context_hint": {
+        "description": "跨端联动语境提示",
+        "hint": "开启后，当抖音已发卡片且同时在 QQ 聊天时，会让陪伴模型自然知晓「刚在抖音私信把视频转给对方了」。",
+        "type": "bool",
+        "default": true
+      },
+      "standalone_fallback_umos": {
+        "description": "独立模式兜底会话 UMO 列表",
+        "hint": "仅在未安装或未启用 private_companion 时生效，用于直接主动推送的 unified_msg_origin 列表。",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      }
+    }
+  },
+  "dm": {
+    "description": "抖音私信平台适配器设置",
+    "hint": "务必使用【专用小号】与自己互关后再通过 /douyin dm_login 扫码登录。配合 AstrBot 平台实例 type=douyin 即可像 QQ 一样私信聊天并对接 private_companion。",
+    "type": "object",
+    "items": {
+      "watched_conversations": {
+        "description": "私信白名单会话列表（好友昵称）",
+        "hint": "仅轮询与响应此处列出的互关好友昵称，绝不扫描陌生人私信。",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      },
+      "active_poll_seconds": {
+        "description": "活跃聊天轮询间隔（秒）",
+        "hint": "最近收到或发出私信后的快速 imapi 轮询间隔（建议 3~6 秒）。",
+        "type": "int",
+        "default": 4
+      },
+      "idle_poll_seconds": {
+        "description": "静默空闲轮询间隔（秒）",
+        "hint": "无活跃聊天时自动放缓的 imapi 轮询间隔（建议 15~25 秒）。",
+        "type": "int",
+        "default": 18
+      },
+      "daily_recycle_hour": {
+        "description": "每日定时静默重启小时（0-23）",
+        "hint": "每天在指定整点闲时平滑回收一次共享 Edge 进程释放内存（默认凌晨 4 点）。",
+        "type": "int",
+        "default": 4
+      },
+      "inter_bubble_delay_min_s": {
+        "description": "多气泡发送最小间隔（秒）",
+        "hint": "连续发送多条气泡时的最小随机停顿，模拟真人打字节奏。",
+        "type": "float",
+        "default": 1.2
+      },
+      "inter_bubble_delay_max_s": {
+        "description": "多气泡发送最大间隔（秒）",
+        "hint": "连续发送多条气泡时的最大随机停顿。",
+        "type": "float",
+        "default": 2.8
+      },
+      "login_timeout_s": {
+        "description": "远程扫码登录等待超时（秒）",
+        "hint": "执行 /douyin dm_login 发送二维码后等待手机扫码确认的最长秒数。",
+        "type": "int",
+        "default": 180
+      }
+    }
+  },
+  "companion": {
+    "description": "private_companion 陪伴插件联动",
+    "hint": "零侵入对接 astrbot_plugin_private_companion v7.5.2 主动联系管线，自动继承免打扰、每日预算、记忆与人格审查，并支持 QQ/抖音按平台分流。",
+    "type": "object",
+    "items": {
+      "prefer_private_companion": {
+        "description": "优先通过 private_companion 推送分享",
+        "hint": "检测到陪伴插件运行时，优先经 ProactiveContacts 投递；若陪伴插件判定免打扰/超预算则自动尊重并跳过。",
+        "type": "bool",
+        "default": true
+      },
+      "source_owner": {
+        "description": "V2 信息源归属标识（owner）",
+        "hint": "用于区分独立自定义信息源，请勿改为内置保留名（如 proactive.news）。",
+        "type": "string",
+        "default": "douyin.video"
+      },
+      "contact_purpose": {
+        "description": "主动联系意图类型（purpose）",
+        "hint": "需为 private_companion 支持的合法 purpose，推荐 chat。",
+        "type": "string",
+        "options": [
+          "chat",
+          "news",
+          "life",
+          "play",
+          "creation"
+        ],
+        "default": "chat"
+      },
+      "target_user_ids": {
+        "description": "指定陪伴目标用户 ID 列表",
+        "hint": "留空则通过 mobile_pairing_candidates() 自动发现当前已绑定的陪伴私聊目标。",
+        "type": "list",
+        "items": {
+          "type": "string"
+        },
+        "default": []
+      }
+    }
+  },
+  "policy": {
+    "description": "风控与熔断策略",
+    "hint": "控制最小请求间隔及遇到验证码/登录墙时的自动冷却时长。",
+    "type": "object",
+    "items": {
+      "min_gap_seconds": {
+        "description": "最小刷片/请求间隔（秒）",
+        "hint": "连续主动刷片或高频请求间的最小保护间隔。",
+        "type": "int",
+        "default": 30
+      },
+      "captcha_cooldown_minutes": {
+        "description": "验证码熔断冷却时间（分钟）",
+        "hint": "检测到验证码或反爬挑战时自动暂停浏览器采集并冷却，绝不自动绕过。",
+        "type": "int",
+        "default": 120
+      },
+      "login_wall_cooldown_minutes": {
+        "description": "登录墙熔断冷却时间（分钟）",
+        "hint": "检测到强制登录墙时自动冷却的分钟数。",
+        "type": "int",
+        "default": 60
+      }
+    }
+  }
+}

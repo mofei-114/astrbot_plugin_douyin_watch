@@ -1,0 +1,36 @@
+name: astrbot_plugin_douyin_watch
+display_name: 抖音观看与陪伴联动
+author: mofei-114
+version: 0.2.0
+repo: https://github.com/mofei-114/astrbot_plugin_douyin_watch
+astrbot_version: ">=4.27.2"
+category: AI 增强
+short_desc: 抖音视频/图文理解、原生抖音私信平台适配器与 QQ/抖音跨端陪伴分享插件
+desc: 支持 QQ 与抖音私信双端自动解析抖音链接、分享文案、QQ 卡片及抖音站内转发视频卡片；内置 AstrBot 原生 douyin 私信平台适配器与共享隐身 Edge 浏览器，支持原生视频卡片分享与 QQ/抖音 16 种跨端分享组合，零侵入联动 private_companion v7.5.2。
+description: |
+  抖音观看与陪伴联动插件（astrbot_plugin_douyin_watch v0.2.0）。
+  - 被动响应：自动识别 QQ 与抖音私信中的抖音短链、长链、分享口令、QQ 卡片与抖音站内视频/图文卡片，纯 HTTP 极速抓取无水印视频/图文及热评，按「原生 MP4 → 关键帧+音频 → 关键帧+元信息/热评 → 纯元信息」四级降级理解，无缝覆盖 web.read 空白提示。
+  - 抖音私信平台适配器（@register_platform_adapter("douyin")）：全插件共享唯一 Patchright+Edge 进程，通过页内 imapi protobuf 自适应轮询收消息（文本/引用/加密图片/转发视频卡片）与 DOM 粘贴+回读核验发消息，支持 QQ 远程扫码登录（/douyin dm_login）与 Cookie 导入。
+  - 灵活跨端分享矩阵：QQ（off / message_only / video_only / video_and_message）与抖音私信（off / card_only / message_only / card_and_message）独立配置，支持视频页悬停分享原生卡片与跨端语境提示，零侵入对接 private_companion v7.5.2 ProactiveContacts 管线。
+help: |
+  指令一览（/douyin）：
+  - /douyin watch <链接或作品ID> ：手动观看并输出抖音视频/图文解读摘要
+  - /douyin hot [条数] ：查看当前抖音实时热榜
+  - /douyin browse [关键词] ：手动执行一次自主刷片发现（可选搜索关键词）
+  - /douyin share <链接或关键词> [all|qq|douyin] ：[管理员] 按跨端分享矩阵测试推送（可选限定通道）
+  - /douyin dm_login ：[管理员] 截取抖音登录二维码并直接发送到当前聊天扫码登录（请使用专用小号）
+  - /douyin dm_cookie <Cookie> ：[管理员] 导入 DevTools JSON 或 k=v; 格式 Cookie 到共享浏览器
+  - /douyin dm_status ：查看抖音私信登录态、白名单会话、共享浏览器与双端分享矩阵配置
+  - /douyin selftest ：运行全链路非破坏性自检（HTTP、FFmpeg、视觉模型、浏览器、陪伴桥接）
+  - /douyin status ：查看今日观看/分享计数、熔断器与陪伴联动状态
+  - /douyin reset_breaker ：[管理员] 人工核验后手动解除验证码/登录墙熔断冷却
+
+  对话工具（LLM Tools）：
+  - douyin_watch / douyin_hot / douyin_browse / douyin_selftest
+tags:
+  - 抖音
+  - 抖音私信
+  - 视频理解
+  - 多模态
+  - 陪伴联动
+  - 自主浏览
