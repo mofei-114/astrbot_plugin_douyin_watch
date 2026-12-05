@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
+import time
 import types as pytypes
 from dataclasses import dataclass
 from pathlib import Path
@@ -510,3 +512,440 @@ async def test_frames_overrides_and_disable_native_audio_gate(
     assert captured_kf_kwargs["max_edge"] == 640
     assert audio_called is False
     assert len(ctx.calls) == 1
+
+
+# ------------------------------------------------------------------
+# v0.2.1 Streaming Native Video & Dual-Layer Timeout Defense Tests
+# ------------------------------------------------------------------
+
+
+class _TrackedAsyncStream:
+    """Async iterator that records aclose()/close() calls cleanly."""
+
+    def __init__(self, gen_factory: Any) -> None:
+        self._gen = gen_factory()
+        self.closed = False
+
+    def __aiter__(self) -> _TrackedAsyncStream:
+        return self
+
+    async def __anext__(self) -> Any:
+        return await self._gen.__anext__()
+
+    async def aclose(self) -> None:
+        self.closed = True
+        await self._gen.aclose()
+
+    async def close(self) -> None:
+        await self.aclose()
+
+
+class _FakeGeminiStreamProvider(_FakeGeminiProvider):
+    def __init__(
+        self,
+        pid: str,
+        model: str,
+        *,
+        stream_fn: Any = None,
+        generate_fn: Any = None,
+        modalities: list[str] | None = None,
+    ) -> None:
+        super().__init__(pid, model, modalities=modalities, generate_fn=generate_fn)
+        self.stream_calls = 0
+        self.non_stream_calls = 0
+
+        async def _wrapped_generate(**kwargs: Any) -> Any:
+            self.non_stream_calls += 1
+            return await generate_fn(**kwargs)
+
+        def _wrapped_stream(**kwargs: Any) -> Any:
+            self.stream_calls += 1
+            return stream_fn(**kwargs)
+
+        self.client.models.generate_content = _wrapped_generate
+        if stream_fn is not None:
+            self.client.models.generate_content_stream = _wrapped_stream
+
+
+class _FakeOpenAICompatVideoProvider:
+    def __init__(self, pid: str, model: str, *, create_fn: Any) -> None:
+        self._pid = pid
+        self._model = model
+        self.provider_config = {
+            "id": pid,
+            "type": "openai_chat_completion",
+            "model": model,
+            "modalities": ["text", "image"],
+        }
+        self.create_calls: list[dict[str, Any]] = []
+
+        class _Completions:
+            async def create(inner_self, **kwargs: Any) -> Any:
+                self.create_calls.append(dict(kwargs))
+                return await create_fn(**kwargs)
+
+        class _Chat:
+            completions = _Completions()
+
+        class _Client:
+            chat = _Chat()
+
+        self.client = _Client()
+
+    def meta(self) -> _FakeMeta:
+        return _FakeMeta(id=self._pid, type="openai_chat_completion")
+
+    def get_model(self) -> str:
+        return self._model
+
+
+def _gemini_chunk(
+    *,
+    visible: str = "",
+    thought: str = "",
+    finish_reason: str | None = None,
+    total_tokens: int = 0,
+) -> Any:
+    parts: list[Any] = []
+    if thought:
+        parts.append(pytypes.SimpleNamespace(text=thought, thought=True))
+    if visible:
+        parts.append(pytypes.SimpleNamespace(text=visible, thought=False))
+    cand = pytypes.SimpleNamespace(
+        finish_reason=finish_reason,
+        content=pytypes.SimpleNamespace(parts=parts),
+    )
+    usage = (
+        pytypes.SimpleNamespace(total_token_count=total_tokens)
+        if total_tokens > 0
+        else None
+    )
+    return pytypes.SimpleNamespace(candidates=[cand], usage_metadata=usage)
+
+
+def _openai_chunk(
+    *,
+    content: str | None = None,
+    reasoning_content: str | None = None,
+    total_tokens: int = 0,
+) -> Any:
+    delta = pytypes.SimpleNamespace(
+        content=content,
+        reasoning_content=reasoning_content,
+    )
+    choices = [pytypes.SimpleNamespace(delta=delta)] if (content is not None or reasoning_content is not None) else []
+    usage = pytypes.SimpleNamespace(total_tokens=total_tokens) if total_tokens > 0 else None
+    return pytypes.SimpleNamespace(choices=choices, usage=usage)
+
+
+def test_watch_config_streaming_fields_and_clamp() -> None:
+    cfg_nested = WatchConfig.from_mapping(
+        {
+            "understanding": {
+                "stream_native_video": False,
+                "stream_chunk_idle_timeout_s": 0.5,
+            }
+        }
+    )
+    assert cfg_nested.stream_native_video is False
+    assert cfg_nested.stream_chunk_idle_timeout_s == 2.0  # clamped >= 2.0
+
+    cfg_flat = WatchConfig.from_mapping(
+        {
+            "stream_native_video": True,
+            "stream_chunk_idle_timeout_s": 18,
+        }
+    )
+    assert cfg_flat.stream_native_video is True
+    assert cfg_flat.stream_chunk_idle_timeout_s == 18.0
+
+
+@pytest.mark.asyncio
+async def test_gemini_native_video_stream_multi_chunk_thinking_and_aclose(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_google_genai(monkeypatch)
+    fake_mp4 = tmp_path / "stream.mp4"
+    fake_mp4.write_bytes(b"MP4" * 200)
+
+    async def fake_compress(src: Path, dst: Path, **kwargs: Any) -> Path:
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    monkeypatch.setattr("douyin_watch.media.understand.compress_for_native_video", fake_compress)
+
+    payload = _good_json_payload("流式原生视频")
+    mid = len(payload) // 2
+    tracked_streams: list[_TrackedAsyncStream] = []
+
+    # Real google-genai `client.aio.models.generate_content_stream` is awaitable returning an async iterator.
+    async def fake_stream_awaitable(**kwargs: Any) -> _TrackedAsyncStream:
+        async def _gen():
+            yield _gemini_chunk(thought="先思考视频里的构图和色调")
+            yield _gemini_chunk(visible=payload[:mid])
+            yield _gemini_chunk(visible=payload[mid:], finish_reason="STOP", total_tokens=1640)
+
+        stream = _TrackedAsyncStream(_gen)
+        tracked_streams.append(stream)
+        return stream
+
+    prov = _FakeGeminiStreamProvider(
+        "gemini/gemini-3.6-flash",
+        "gemini-3.6-flash",
+        stream_fn=fake_stream_awaitable,
+    )
+    ctx = _FakeContext([prov], active=prov)
+    engine = VideoUnderstandingEngine(
+        ctx, WatchConfig(enable_native_video=True, stream_native_video=True)
+    )
+    digest = await engine.understand(_sample_video_media(), local_video_path=fake_mp4)
+
+    assert digest.mode_used == "native_video_gemini"
+    assert digest.confidence == "high"
+    assert digest.tokens_est == 1640
+    assert "流式原生视频" in digest.summary
+    assert "先思考" not in digest.summary
+    assert prov.stream_calls == 1 and prov.non_stream_calls == 0
+    assert len(tracked_streams) == 1 and tracked_streams[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_openai_compat_video_stream_ignores_reasoning_and_no_stream_options(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_mp4 = tmp_path / "oai.mp4"
+    fake_mp4.write_bytes(b"MP4" * 200)
+
+    async def fake_compress(src: Path, dst: Path, **kwargs: Any) -> Path:
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    monkeypatch.setattr("douyin_watch.media.understand.compress_for_native_video", fake_compress)
+
+    payload = _good_json_payload("OpenAI流式")
+    mid = len(payload) // 2
+    tracked_streams: list[_TrackedAsyncStream] = []
+
+    async def fake_create(**kwargs: Any) -> Any:
+        assert "stream_options" not in kwargs, "Must NOT send stream_options to relays!"
+        assert kwargs.get("stream") is True
+
+        async def _gen():
+            yield _openai_chunk(reasoning_content="内部推理过程不要输出")
+            yield _openai_chunk(content=payload[:mid])
+            yield _openai_chunk(content=payload[mid:], total_tokens=1420)
+
+        stream = _TrackedAsyncStream(_gen)
+        tracked_streams.append(stream)
+        return stream
+
+    prov = _FakeOpenAICompatVideoProvider("relay/oai-video", "oai-vl", create_fn=fake_create)
+    ctx = _FakeContext([prov], active=prov)
+    engine = VideoUnderstandingEngine(
+        ctx, WatchConfig(enable_native_video=True, stream_native_video=True)
+    )
+    digest = await engine.understand(_sample_video_media(), local_video_path=fake_mp4)
+
+    assert digest.mode_used == "native_video_openai"
+    assert digest.confidence == "high"
+    assert digest.tokens_est == 1420
+    assert "OpenAI流式" in digest.summary
+    assert "内部推理" not in digest.summary
+    assert len(tracked_streams) == 1 and tracked_streams[0].closed is True
+
+
+@pytest.mark.asyncio
+async def test_mid_stream_stall_triggers_chunk_idle_timeout_closes_stream_and_cascades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_google_genai(monkeypatch)
+    fake_mp4 = tmp_path / "stall.mp4"
+    fake_mp4.write_bytes(b"MP4" * 200)
+
+    async def fake_compress(src: Path, dst: Path, **kwargs: Any) -> Path:
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    async def fake_keyframes(video_path: Path, out_dir: Path, **kwargs: Any) -> list[Path]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        f1 = out_dir / "f1.jpg"
+        f1.write_bytes(b"\xff\xd8\xff" + b"S" * 100)
+        return [f1]
+
+    monkeypatch.setattr("douyin_watch.media.understand.compress_for_native_video", fake_compress)
+    monkeypatch.setattr("douyin_watch.media.understand.extract_hybrid_keyframes", fake_keyframes)
+
+    tracked: list[_TrackedAsyncStream] = []
+
+    async def stalling_stream(**kwargs: Any) -> _TrackedAsyncStream:
+        async def _gen():
+            yield _gemini_chunk(thought="chunk 1 arrived ok")
+            await asyncio.sleep(10.0)  # Stall mid-stream!
+            yield _gemini_chunk(visible="never reached")
+
+        st = _TrackedAsyncStream(_gen)
+        tracked.append(st)
+        return st
+
+    stalled_prov = _FakeGeminiStreamProvider(
+        "gemini/stalled", "gemini-3.6-flash", stream_fn=stalling_stream
+    )
+
+    async def fallback_vlm(**kwargs: Any) -> _FakeLLMResp:
+        return _FakeLLMResp(completion_text=_good_json_payload("断流降级成功"), usage=_FakeUsage(888))
+
+    ctx = _FakeContext([stalled_prov], active=stalled_prov, llm_generate_fn=fallback_vlm)
+    cfg = WatchConfig(
+        enable_native_video=True,
+        enable_native_audio=False,
+        use_stt_fallback=False,
+        stream_native_video=True,
+        stream_chunk_idle_timeout_s=0.12,
+        llm_timeout_s=2.0,
+    )
+    engine = VideoUnderstandingEngine(ctx, cfg)
+
+    # First directly verify exact TimeoutError message distinguishes chunk_idle_timeout
+    with pytest.raises(TimeoutError, match="chunk_idle_timeout"):
+        await engine._call_gemini_native_video(
+            stalled_prov, b"MP4", "prompt", max_output_tokens=4096
+        )
+    assert tracked[-1].closed is True
+
+    # Full understand() cascades promptly (<1.0s) to Tier 3 keyframes_only!
+    t0 = time.monotonic()
+    digest = await engine.understand(_sample_video_media(), local_video_path=fake_mp4)
+    elapsed = time.monotonic() - t0
+
+    assert elapsed < 1.0, f"Expected prompt chunk-idle abort & cascade, took {elapsed:.2f}s"
+    assert digest.mode_used == "keyframes_only"
+    assert "断流降级成功" in digest.summary
+    assert all(s.closed for s in tracked)
+
+
+@pytest.mark.asyncio
+async def test_slow_drip_stream_aborts_at_total_timeout_closes_stream_and_cascades(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_google_genai(monkeypatch)
+    fake_mp4 = tmp_path / "drip.mp4"
+    fake_mp4.write_bytes(b"MP4" * 200)
+
+    async def fake_compress(src: Path, dst: Path, **kwargs: Any) -> Path:
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    async def fake_keyframes(video_path: Path, out_dir: Path, **kwargs: Any) -> list[Path]:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        f1 = out_dir / "f1.jpg"
+        f1.write_bytes(b"\xff\xd8\xff" + b"D" * 100)
+        return [f1]
+
+    monkeypatch.setattr("douyin_watch.media.understand.compress_for_native_video", fake_compress)
+    monkeypatch.setattr("douyin_watch.media.understand.extract_hybrid_keyframes", fake_keyframes)
+
+    tracked: list[_TrackedAsyncStream] = []
+
+    # Direct async-iterator (non-awaitable) trickling chunks every 0.06s (< 0.15s idle cap!)
+    def slow_drip_stream(**kwargs: Any) -> _TrackedAsyncStream:
+        async def _gen():
+            for i in range(50):
+                await asyncio.sleep(0.06)
+                yield _gemini_chunk(thought=f"drip {i}")
+
+        st = _TrackedAsyncStream(_gen)
+        tracked.append(st)
+        return st
+
+    drip_prov = _FakeGeminiStreamProvider(
+        "gemini/drip", "gemini-3.6-flash", stream_fn=slow_drip_stream
+    )
+
+    async def fallback_vlm(**kwargs: Any) -> _FakeLLMResp:
+        return _FakeLLMResp(completion_text=_good_json_payload("总超时降级成功"), usage=_FakeUsage(777))
+
+    ctx = _FakeContext([drip_prov], active=drip_prov, llm_generate_fn=fallback_vlm)
+    cfg = WatchConfig(
+        enable_native_video=True,
+        enable_native_audio=False,
+        use_stt_fallback=False,
+        stream_native_video=True,
+        stream_chunk_idle_timeout_s=0.20,
+        llm_timeout_s=0.30,
+    )
+    engine = VideoUnderstandingEngine(ctx, cfg)
+
+    with pytest.raises(TimeoutError, match="total_timeout"):
+        await engine._call_gemini_native_video(
+            drip_prov, b"MP4", "prompt", max_output_tokens=4096
+        )
+    assert tracked[-1].closed is True
+
+    digest = await engine.understand(_sample_video_media(), local_video_path=fake_mp4)
+    assert digest.mode_used == "keyframes_only"
+    assert "总超时降级成功" in digest.summary
+    assert all(s.closed for s in tracked)
+
+
+@pytest.mark.asyncio
+async def test_stream_native_video_false_uses_non_streaming_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_fake_google_genai(monkeypatch)
+    fake_mp4 = tmp_path / "nonstream.mp4"
+    fake_mp4.write_bytes(b"MP4" * 200)
+
+    async def fake_compress(src: Path, dst: Path, **kwargs: Any) -> Path:
+        dst.write_bytes(src.read_bytes())
+        return dst
+
+    monkeypatch.setattr("douyin_watch.media.understand.compress_for_native_video", fake_compress)
+
+    async def should_not_stream(**kwargs: Any) -> Any:
+        raise AssertionError("generate_content_stream must NOT be called when stream_native_video=False")
+
+    async def non_stream_gen(**kwargs: Any) -> Any:
+        cand = pytypes.SimpleNamespace(
+            finish_reason="STOP",
+            content=pytypes.SimpleNamespace(
+                parts=[pytypes.SimpleNamespace(text=_good_json_payload("非流式直连"), thought=False)]
+            ),
+        )
+        return pytypes.SimpleNamespace(
+            candidates=[cand],
+            usage_metadata=pytypes.SimpleNamespace(prompt_token_count=500, candidates_token_count=150),
+        )
+
+    prov = _FakeGeminiStreamProvider(
+        "gemini/nonstream",
+        "gemini-4-hydrogen",
+        stream_fn=should_not_stream,
+        generate_fn=non_stream_gen,
+    )
+    ctx = _FakeContext([prov], active=prov)
+    engine = VideoUnderstandingEngine(
+        ctx, WatchConfig(enable_native_video=True, stream_native_video=False)
+    )
+    digest = await engine.understand(_sample_video_media(), local_video_path=fake_mp4)
+
+    assert digest.mode_used == "native_video_gemini"
+    assert "非流式直连" in digest.summary
+    assert prov.stream_calls == 0 and prov.non_stream_calls == 1
+
+    # Also verify OpenAI-compat uses stream=False when stream_native_video=False
+    async def oai_nonstream_create(**kwargs: Any) -> Any:
+        assert kwargs.get("stream") is False
+        msg = pytypes.SimpleNamespace(content=_good_json_payload("OAI非流式"))
+        return pytypes.SimpleNamespace(
+            choices=[pytypes.SimpleNamespace(message=msg)],
+            usage=pytypes.SimpleNamespace(total_tokens=600),
+        )
+
+    oai_prov = _FakeOpenAICompatVideoProvider("oai/nonstream", "oai-vl", create_fn=oai_nonstream_create)
+    ctx_oai = _FakeContext([oai_prov], active=oai_prov)
+    engine_oai = VideoUnderstandingEngine(
+        ctx_oai, WatchConfig(enable_native_video=True, stream_native_video=False)
+    )
+    digest_oai = await engine_oai.understand(_sample_video_media(), local_video_path=fake_mp4)
+    assert digest_oai.mode_used == "native_video_openai"
+    assert "OAI非流式" in digest_oai.summary

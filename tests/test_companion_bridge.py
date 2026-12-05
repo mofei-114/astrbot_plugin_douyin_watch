@@ -1211,7 +1211,12 @@ def test_conf_schema_and_metadata_defaults_and_utf8_no_bom() -> None:
     assert schema["understanding"]["items"]["fallback_provider_ids"]["_special"] == "select_providers"
     assert schema["understanding"]["items"]["stt_provider_id"]["_special"] == "select_provider_stt"
     assert "gemini-3.8-flash" not in schema_path.read_text(encoding="utf-8")
+    assert schema["reactive"]["items"]["request_timeout_s"]["default"] == 45
     assert schema["understanding"]["items"]["max_output_tokens"]["default"] == 4096
+    assert schema["understanding"]["items"]["understanding_timeout_s"]["default"] == 45
+    assert schema["understanding"]["items"]["stream_native_video"]["default"] is True
+    assert schema["understanding"]["items"]["stream_chunk_idle_timeout_s"]["default"] == 15
+    assert ReactiveConfig.from_plugin_config({}).request_timeout_s == 45.0
     assert schema["proactive"]["items"]["auto_browse_enabled"]["default"] is False
     assert schema["proactive"]["items"]["qq_share_mode"]["default"] == "message_only"
     assert schema["proactive"]["items"]["douyin_share_mode"]["default"] == "off"
@@ -1222,5 +1227,7 @@ def test_conf_schema_and_metadata_defaults_and_utf8_no_bom() -> None:
 
     meta_text = meta_path.read_text(encoding="utf-8")
     assert "name: astrbot_plugin_douyin_watch" in meta_text
-    assert "version: 0.2.0" in meta_text
+    assert "version: 0.2.1" in meta_text
     assert 'astrbot_version: ">=4.27.2"' in meta_text
+    main_text = (PLUGIN_ROOT / "main.py").read_text(encoding="utf-8")
+    assert 'PLUGIN_VERSION = "0.2.1"' in main_text

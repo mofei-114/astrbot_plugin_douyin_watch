@@ -315,6 +315,139 @@ def _extract_llm_response_text(resp: Any) -> tuple[str, int]:
     return text, tokens
 
 
+def _is_streaming_unsupported_error(err: Any) -> bool:
+    """Detect explicit upstream rejection of stream=True (not timeouts or MIME rejections)."""
+    text = str(err or "").lower()
+    if not text:
+        return False
+    return (
+        ("stream" in text and any(k in text for k in ("not support", "unsupported", "invalid", "disabled", "not allowed")))
+        or "streaming is not supported" in text
+    )
+
+
+async def _close_async_stream(stream_obj: Any, iterator: Any = None) -> None:
+    """Best-effort close of an async stream/iterator so timed-out connections disconnect immediately."""
+    seen_ids: set[int] = set()
+    for target in (iterator, stream_obj):
+        if target is None or id(target) in seen_ids:
+            continue
+        seen_ids.add(id(target))
+        for attr in ("aclose", "close"):
+            closer = getattr(target, attr, None)
+            if not callable(closer):
+                continue
+            try:
+                res = closer()
+                if inspect.isawaitable(res):
+                    await asyncio.wait_for(res, timeout=2.0)
+            except Exception:
+                pass
+            break
+
+
+async def _consume_async_stream(
+    open_stream: Callable[[], Any],
+    *,
+    on_chunk: Callable[[Any], None],
+    total_timeout_s: float,
+    chunk_idle_timeout_s: float,
+    label: str,
+) -> None:
+    """Consume an async stream with dual-layer timeout defense (chunk-idle + total deadline).
+
+    Always closes the underlying stream/iterator in `finally:` so aborted/stalled
+    requests immediately disconnect upstream.
+    """
+    total_budget = max(0.05, float(total_timeout_s))
+    idle_budget = max(0.05, float(chunk_idle_timeout_s))
+    deadline = time.monotonic() + total_budget
+
+    stream_obj: Any = None
+    iterator: Any = None
+    try:
+        raw_stream = open_stream()
+        if inspect.isawaitable(raw_stream):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"{label} total_timeout ({total_budget:.2f}s) before stream opened"
+                )
+            try:
+                stream_obj = await asyncio.wait_for(raw_stream, timeout=remaining)
+            except asyncio.TimeoutError as exc:
+                raise TimeoutError(
+                    f"{label} total_timeout ({total_budget:.2f}s) waiting for stream open"
+                ) from exc
+        else:
+            stream_obj = raw_stream
+
+        iterator = aiter(stream_obj)
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    f"{label} total_timeout ({total_budget:.2f}s) exceeded"
+                )
+            used_total_cap = remaining <= idle_budget
+            step_timeout = remaining if used_total_cap else idle_budget
+            try:
+                chunk = await asyncio.wait_for(anext(iterator), timeout=step_timeout)
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError as exc:
+                if used_total_cap or time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        f"{label} total_timeout ({total_budget:.2f}s) exceeded"
+                    ) from exc
+                raise TimeoutError(
+                    f"{label} chunk_idle_timeout ({idle_budget:.2f}s) exceeded"
+                ) from exc
+
+            on_chunk(chunk)
+    finally:
+        await _close_async_stream(stream_obj, iterator)
+
+
+def _extract_gemini_chunk_delta(chunk: Any) -> tuple[str, str, int]:
+    """Extract visible non-thought text delta, finish_reason, and usage tokens from one Gemini chunk."""
+    candidates = getattr(chunk, "candidates", None) or ()
+    finish_reason = ""
+    visible_text = ""
+    if candidates:
+        candidate = candidates[0]
+        finish_raw = getattr(candidate, "finish_reason", None)
+        if finish_raw:
+            finish_reason = str(getattr(finish_raw, "name", finish_raw) or "").upper()
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or ()
+        if parts:
+            visible_chunks = [
+                part.text
+                for part in parts
+                if isinstance(getattr(part, "text", None), str)
+                and not getattr(part, "thought", False)
+            ]
+            visible_text = "".join(visible_chunks)
+    else:
+        raw_t = getattr(chunk, "text", None)
+        if isinstance(raw_t, str):
+            visible_text = raw_t
+
+    tokens = 0
+    usage = getattr(chunk, "usage_metadata", None)
+    if usage is not None:
+        total_tc = getattr(usage, "total_token_count", None)
+        if isinstance(total_tc, int) and total_tc > 0:
+            tokens = total_tc
+        else:
+            pt = getattr(usage, "prompt_token_count", None) or 0
+            ot = getattr(usage, "candidates_token_count", None) or 0
+            if isinstance(pt, int) and isinstance(ot, int) and (pt + ot) > 0:
+                tokens = pt + ot
+    return visible_text, finish_reason, tokens
+
+
 def _extract_gemini_result_text(result: Any) -> tuple[str, str, int]:
     """Extract visible non-thought text, finish_reason, and total tokens from GenAI result."""
     candidates = getattr(result, "candidates", None) or ()
@@ -778,6 +911,39 @@ class VideoUnderstandingEngine:
                 ]
             )
         ]
+
+        models_api = getattr(getattr(provider, "client", None), "models", None)
+        stream_fn = getattr(models_api, "generate_content_stream", None)
+        if self.config.stream_native_video and callable(stream_fn):
+            visible_parts: list[str] = []
+            latest_finish = ""
+            latest_tokens = 0
+
+            def _on_gemini_chunk(chunk: Any) -> None:
+                nonlocal latest_finish, latest_tokens
+                delta_text, fr, chunk_tokens = _extract_gemini_chunk_delta(chunk)
+                if delta_text:
+                    visible_parts.append(delta_text)
+                if fr:
+                    latest_finish = fr
+                if chunk_tokens > 0:
+                    latest_tokens = chunk_tokens
+
+            await _consume_async_stream(
+                lambda: stream_fn(model=model, contents=contents, config=config),
+                on_chunk=_on_gemini_chunk,
+                total_timeout_s=self.config.llm_timeout_s,
+                chunk_idle_timeout_s=self.config.stream_chunk_idle_timeout_s,
+                label="Gemini native video stream",
+            )
+            text = "".join(visible_parts).strip()
+            if not text:
+                raise ValueError(
+                    f"Gemini native video stream returned empty visible text "
+                    f"(finish_reason={latest_finish or 'UNKNOWN'})"
+                )
+            return text, latest_tokens
+
         result = await asyncio.wait_for(
             provider.client.models.generate_content(
                 model=model,
@@ -815,12 +981,61 @@ class VideoUnderstandingEngine:
                 ],
             },
         ]
+
+        if self.config.stream_native_video:
+            visible_parts: list[str] = []
+            latest_tokens = 0
+
+            def _on_openai_chunk(chunk: Any) -> None:
+                nonlocal latest_tokens
+                choices = getattr(chunk, "choices", None) or ()
+                if choices:
+                    delta = getattr(choices[0], "delta", None)
+                    content = getattr(delta, "content", None)
+                    if isinstance(content, str) and content:
+                        visible_parts.append(content)
+                usage = getattr(chunk, "usage", None)
+                if usage is not None:
+                    tt = getattr(usage, "total_tokens", None)
+                    if isinstance(tt, int) and tt > 0:
+                        latest_tokens = tt
+
+            try:
+                await _consume_async_stream(
+                    lambda: provider.client.chat.completions.create(
+                        model=model,
+                        messages=messages,
+                        max_tokens=eff_max_tokens,
+                        temperature=0.4,
+                        stream=True,
+                    ),
+                    on_chunk=_on_openai_chunk,
+                    total_timeout_s=self.config.llm_timeout_s,
+                    chunk_idle_timeout_s=self.config.stream_chunk_idle_timeout_s,
+                    label="OpenAI-compat native video stream",
+                )
+            except TimeoutError:
+                raise
+            except Exception as exc:
+                if not _is_streaming_unsupported_error(exc):
+                    raise
+                logger.info(
+                    "OpenAI-compat video relay rejected stream=True (%s); falling back to stream=False.",
+                    exc,
+                )
+            else:
+                text = "".join(visible_parts).strip()
+                if not text:
+                    raise ValueError("OpenAI-compat video stream returned empty text")
+                return text, latest_tokens
+
         resp = await asyncio.wait_for(
             provider.client.chat.completions.create(
                 model=model,
                 messages=messages,
                 max_tokens=eff_max_tokens,
                 temperature=0.4,
+                stream=False,
             ),
             timeout=self.config.llm_timeout_s,
         )

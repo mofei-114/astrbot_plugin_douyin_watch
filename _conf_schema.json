@@ -32,7 +32,7 @@
         "description": "对话内自动观看超时（秒）",
         "hint": "超过该时间将放弃本轮预注入，避免阻塞正常聊天回复。",
         "type": "int",
-        "default": 28
+        "default": 45
       },
       "cache_ttl_hours": {
         "description": "作品解读缓存有效期（小时）",
@@ -166,6 +166,18 @@
         "hint": "单次多模态理解请求的最大等待秒数。",
         "type": "int",
         "default": 45
+      },
+      "stream_native_video": {
+        "description": "原生视频流式接收",
+        "hint": "默认开启流式接收以第一时间拆掉中转首字节超时（如 CPA 20s firstbyte2）并兼容强制流式渠道。",
+        "type": "bool",
+        "default": true
+      },
+      "stream_chunk_idle_timeout_s": {
+        "description": "流式块间空闲超时（秒）",
+        "hint": "首字到达后若中途连续超过该秒数无新内容，立即断流并自动切换回退模型或降级抽帧。",
+        "type": "int",
+        "default": 15
       }
     }
   },

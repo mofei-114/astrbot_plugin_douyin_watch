@@ -148,7 +148,7 @@ class ReactiveConfig:
     auto_inject_on_link: bool = True
     inject_keyframes_to_chat: bool = True
     max_chat_keyframes: int = 3
-    request_timeout_s: float = 28.0
+    request_timeout_s: float = 45.0
     cache_ttl_hours: int = 24
     ignore_groups: bool = False
     fetch_comments: bool = True
@@ -190,7 +190,7 @@ class ReactiveConfig:
             auto_inject_on_link=_b(reac, "auto_inject_on_link", True),
             inject_keyframes_to_chat=_b(reac, "inject_keyframes_to_chat", True),
             max_chat_keyframes=min(6, _i(reac, "max_chat_keyframes", 3, lo=0)),
-            request_timeout_s=_f(reac, "request_timeout_s", 28.0, lo=2.0),
+            request_timeout_s=_f(reac, "request_timeout_s", 45.0, lo=2.0),
             cache_ttl_hours=_i(reac, "cache_ttl_hours", 24, lo=0),
             ignore_groups=_b(reac, "ignore_groups", False),
             fetch_comments=_b(ext, "fetch_comments", True),

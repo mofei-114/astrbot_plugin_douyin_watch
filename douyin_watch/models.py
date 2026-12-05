@@ -598,6 +598,8 @@ class WatchConfig:
     use_stt_fallback: bool = True
     max_output_tokens: int = 4096
     llm_timeout_s: float = 60.0
+    stream_native_video: bool = True
+    stream_chunk_idle_timeout_s: float = 15.0
     digest_cache_ttl_s: int = 86_400
     url_debounce_ttl_s: float = 15.0
     daily_watch_soft_cap: int = 20
@@ -686,6 +688,18 @@ class WatchConfig:
             flat["max_output_tokens"] = understanding["max_output_tokens"]
         if "understanding_timeout_s" in understanding and "llm_timeout_s" not in flat:
             flat["llm_timeout_s"] = understanding["understanding_timeout_s"]
+        if (
+            "stream_native_video" in understanding
+            and "stream_native_video" not in flat
+        ):
+            flat["stream_native_video"] = understanding["stream_native_video"]
+        if (
+            "stream_chunk_idle_timeout_s" in understanding
+            and "stream_chunk_idle_timeout_s" not in flat
+        ):
+            flat["stream_chunk_idle_timeout_s"] = understanding[
+                "stream_chunk_idle_timeout_s"
+            ]
         if "enable_browser_fallback" in browser and "browser_enabled" not in flat:
             flat["browser_enabled"] = browser["enable_browser_fallback"]
         if "channel" in browser and "browser_channel" not in flat:
@@ -874,6 +888,16 @@ class WatchConfig:
                 ),
             ),
             llm_timeout_s=_safe_float(cfg.get("llm_timeout_s"), defaults.llm_timeout_s),
+            stream_native_video=_safe_bool(
+                cfg.get("stream_native_video"), defaults.stream_native_video
+            ),
+            stream_chunk_idle_timeout_s=max(
+                2.0,
+                _safe_float(
+                    cfg.get("stream_chunk_idle_timeout_s"),
+                    defaults.stream_chunk_idle_timeout_s,
+                ),
+            ),
             digest_cache_ttl_s=_safe_int(
                 cfg.get("digest_cache_ttl_s"), defaults.digest_cache_ttl_s
             ),

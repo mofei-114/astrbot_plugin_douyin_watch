@@ -108,7 +108,7 @@ else:
 _ = _dm_adapter_module
 
 PLUGIN_NAME = "astrbot_plugin_douyin_watch"
-PLUGIN_VERSION = "0.2.0"
+PLUGIN_VERSION = "0.2.1"
 
 
 def build_watch_config(
@@ -178,6 +178,8 @@ def build_watch_config(
         "fallback_provider_ids": und.get("fallback_provider_ids") or [],
         "max_output_tokens": max(2048, _int(und, "max_output_tokens", 4096, lo=2048)),
         "llm_timeout_s": float(_int(und, "understanding_timeout_s", 45, lo=5)),
+        "stream_native_video": _bool(und, "stream_native_video", True),
+        "stream_chunk_idle_timeout_s": _float(und, "stream_chunk_idle_timeout_s", 15.0, lo=2.0),
         "digest_cache_ttl_s": cache_ttl_hours * 3600,
         "daily_watch_soft_cap": daily_watch_limit,
         "daily_watch_hard_cap": max(40, daily_watch_limit * 2),
@@ -632,7 +634,10 @@ class DouyinWatchPlugin(Star):
         v_mark = "PASS" if vision_provs else "WARN"
         lines.append(
             f"3. 多模态模型路由：[{v_mark}] 视觉可用={len(vision_provs)} {vision_ids or '[]'} | "
-            f"原生视频候选={len(native_provs)} {native_ids or '[]'} | STT指定={self.watch_config.stt_provider_id or '自动'}"
+            f"原生视频候选={len(native_provs)} {native_ids or '[]'} | "
+            f"流式={'开' if self.watch_config.stream_native_video else '关'}"
+            f"(块间{self.watch_config.stream_chunk_idle_timeout_s:.0f}s/总计{self.watch_config.llm_timeout_s:.0f}s) | "
+            f"STT指定={self.watch_config.stt_provider_id or '自动'}"
         )
 
         # 4. Shared browser backend (non-destructive; respects open circuit breaker)

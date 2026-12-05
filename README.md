@@ -20,7 +20,7 @@
      2. **关键帧 + 音频联合理解 / STT 语音转写**
      3. **纯关键帧 JPEG + 元信息 / 热评**
      4. **元信息 + 热门评论兜底**
-   - 自动识别中转站不支持视频/音频 MIME、thinking token 截断或超时情况并无感回退，始终输出基于真实画面的摘要，不编造内容。
+   - **原生视频流式双层超时防护（v0.2.1）**：原生 MP4 直传默认开启流式接收（`understanding.stream_native_video`），兼顾首字节快速返回与强制流式渠道兼容，配合 **15 秒块间空闲断流**（`stream_chunk_idle_timeout_s`）+ **45 秒总超时**（`understanding_timeout_s` / `reactive.request_timeout_s`）双层防护；遇到中转站不支持视频/音频 MIME、半路断流、thinking token 截断或超时情况自动断连并无感回退，始终输出基于真实画面的摘要，不编造内容。
 
 3. **原生抖音私信平台适配器（`@register_platform_adapter("douyin")`）**
    - 全插件共享唯一 `Patchright` + 系统 Edge/Chrome 隐身进程（独立 `user_data_dir`、串行异步锁、每日闲时静默回收），避免多进程争抢配置目录与内存膨胀。
@@ -77,6 +77,7 @@
 - `understanding.vision_provider_id`：通过卡片选择器指定支持视觉或原生视频的主模型（留空自动选择可用视觉模型）
 - `understanding.fallback_provider_ids`：按顺序添加备用视觉/对话模型
 - `understanding.stt_provider_id`（可选）：关键帧降级时的语音转写 STT 模型
+- `understanding.stream_native_video` / `stream_chunk_idle_timeout_s` / `understanding_timeout_s`：默认开启原生视频流式接收与双层超时保护（15 秒块间空闲断流 + 45 秒总超时，匹配 `reactive.request_timeout_s: 45`）
 - `reactive.enable` & `reactive.auto_inject_on_link`：默认开启，发送抖音链接即可自动观看并注入对话
 
 ### 2. 启用抖音私信平台适配器（可选）
