@@ -1,5 +1,10 @@
 # astrbot_plugin_douyin_watch
 
+> [!IMPORTANT]
+> **项目已升级更名为多平台统一版本 👉 [`astrbot_plugin_video_watch`](https://github.com/mofei-114/astrbot_plugin_video_watch)**
+>
+> 新仓库在完整保留本插件全部抖音能力（含自动迁移旧配置与观看缓存）的基础上，新增 **哔哩哔哩（B 站）双平台看片与免浏览器纯 HTTP 私信适配器**、**内置 AstrBot「视频观看中心」零代码可视化配置面板** 及 **QQ × 抖音 × B 站三端自由分享矩阵**。新用户与升级用户均推荐直接安装 **[mofei-114/astrbot_plugin_video_watch](https://github.com/mofei-114/astrbot_plugin_video_watch)**；本仓库仅保留历史归档。
+
 > 面向 AstrBot 的抖音视频/图文多模态理解、原生抖音私信平台适配器与 QQ / 抖音跨端陪伴分享插件。
 
 [![AstrBot](https://img.shields.io/badge/AstrBot-%3E%3D4.27.2-blue)](https://github.com/AstrBotDevs/AstrBot)
