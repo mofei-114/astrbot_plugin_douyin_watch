@@ -74,6 +74,7 @@ class ProactiveConfig:
     max_candidates_per_run: int = 5
     daily_share_limit: int = 2
     daily_watch_limit: int = 20
+    usage_timezone: str = "Asia/Shanghai"
     dry_run: bool = False
     min_gap_seconds: int = 30
     captcha_cooldown_s: int = 7200
@@ -134,6 +135,7 @@ class ProactiveConfig:
             max_candidates_per_run=_i(pro, "max_candidates_per_run", 5, lo=1),
             daily_share_limit=_i(pro, "daily_share_limit", 2, lo=0),
             daily_watch_limit=_i(pro, "daily_watch_limit", 20, lo=1),
+            usage_timezone=str(pro.get("usage_timezone") or "Asia/Shanghai").strip() or "Asia/Shanghai",
             dry_run=_b(pro, "dry_run", False),
             min_gap_seconds=_i(pol, "min_gap_seconds", 30, lo=0),
             captcha_cooldown_s=_i(pol, "captcha_cooldown_minutes", 120, lo=1) * 60,

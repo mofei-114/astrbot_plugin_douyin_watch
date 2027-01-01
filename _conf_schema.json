@@ -291,6 +291,12 @@
         "type": "int",
         "default": 20
       },
+      "usage_timezone": {
+        "description": "每日用量结算时区",
+        "hint": "决定「每日主动分享上限 / 每日自主观看软上限」按哪个时区的自然日重置，默认 Asia/Shanghai（北京时间）。填 IANA 时区名，如 Asia/Tokyo。",
+        "type": "string",
+        "default": "Asia/Shanghai"
+      },
       "dry_run": {
         "description": "演练模式（仅看片不发送）",
         "hint": "开启后完成发现与理解，但不触发真实推送消息。",

@@ -290,7 +290,7 @@ class DouyinWatchPlugin(Star):
         self.bridge_config = CompanionBridgeConfig.from_plugin_config(self.config)
 
         db_path = self.data_dir / "douyin_watch.sqlite3"
-        self.store = WatchStore(db_path)
+        self.store = WatchStore(db_path, tz_name=self.proactive_config.usage_timezone)
         await self.store.initialize()
 
         self.http_transport = HttpFastTransport(self.watch_config)

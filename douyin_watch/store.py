@@ -8,9 +8,10 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import aiosqlite
 
@@ -43,8 +44,31 @@ def make_content_hash(author: str, desc: str) -> str:
     return hashlib.sha256(payload).hexdigest()[:24]
 
 
-def _default_date_str() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _local_tzinfo(tz_name: str | None = "Asia/Shanghai") -> Any:
+    """Resolve the usage-day timezone with a zero-tzdata UTC+8 fallback.
+
+    Mirrors video_watch.store._local_tzinfo so both plugins bucket daily
+    usage by the same local calendar day.
+    """
+    cleaned = str(tz_name or "Asia/Shanghai").strip() or "Asia/Shanghai"
+    try:
+        return ZoneInfo(cleaned)
+    except Exception:
+        pass
+    if cleaned != "Asia/Shanghai":
+        try:
+            return ZoneInfo("Asia/Shanghai")
+        except Exception:
+            pass
+    return timezone(timedelta(hours=8))
+
+
+def _default_date_str(tz_name: str | None = None) -> str:
+    """Current calendar day in the configured timezone (default Asia/Shanghai).
+
+    Daily usage counters reset at local midnight, not 08:00 Beijing time.
+    """
+    return datetime.now(_local_tzinfo(tz_name)).strftime("%Y-%m-%d")
 
 
 class WatchStore:
@@ -56,10 +80,11 @@ class WatchStore:
         *,
         clock: Callable[[], float] | None = None,
         date_fn: Callable[[], str] | None = None,
+        tz_name: str | None = None,
     ) -> None:
         self.db_path = str(db_path)
         self._clock = clock or time.time
-        self._date_fn = date_fn or _default_date_str
+        self._date_fn = date_fn or (lambda: _default_date_str(tz_name))
         self._conn: aiosqlite.Connection | None = None
         self._lock = asyncio.Lock()
 
