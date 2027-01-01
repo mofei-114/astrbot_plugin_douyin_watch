@@ -416,6 +416,27 @@ class ProactiveBrowseOrchestrator:
         total_failed = 0
         active_channels: list[str] = []
 
+        def _tally(
+            outcome: ShareTargetOutcome | None = None,
+            *,
+            outcomes: list[ShareTargetOutcome] | None = None,
+            delivered: int = 0,
+            skipped: int = 0,
+            failed: int = 0,
+        ) -> None:
+            """单一记账口：计数与 outcomes 列表永远成对写入。
+
+            任何渠道分支都只走这里，不要再手写 total_* += 或 combined_outcomes.append。
+            """
+            nonlocal total_delivered, total_skipped, total_failed
+            total_delivered += delivered
+            total_skipped += skipped
+            total_failed += failed
+            if outcomes:
+                combined_outcomes.extend(outcomes)
+            if outcome is not None:
+                combined_outcomes.append(outcome)
+
         # ------------------------------------------------------------------
         # Step 1: Douyin DM Channel (executed first so QQ knows if card was sent)
         # ------------------------------------------------------------------
@@ -440,26 +461,26 @@ class ProactiveBrowseOrchestrator:
                 if browser_blocked:
                     card_error = f"circuit_open:{block_note}"
                     fallback_recommended = False
-                    total_skipped += 1
-                    combined_outcomes.append(
+                    _tally(
                         ShareTargetOutcome(
                             target_redacted=redact_identifier(friend_name) or "douyin_friend",
                             channel="douyin_card",
                             accepted=False,
                             skipped=True,
                             reason=card_error,
-                        )
+                        ),
+                        skipped=1,
                     )
                 elif self.dm_client is None or not friend_name:
                     card_error = "dm_client_or_friend_unconfigured"
-                    total_failed += 1
-                    combined_outcomes.append(
+                    _tally(
                         ShareTargetOutcome(
                             target_redacted=redact_identifier(friend_name) or "douyin_friend",
                             channel="douyin_card",
                             accepted=False,
                             reason=card_error,
-                        )
+                        ),
+                        failed=1,
                     )
                 else:
                     try:
@@ -469,24 +490,24 @@ class ProactiveBrowseOrchestrator:
                         fallback_recommended = bool(card_res.fallback_recommended)
                         if card_ok:
                             douyin_card_sent = True
-                            total_delivered += 1
-                            combined_outcomes.append(
+                            _tally(
                                 ShareTargetOutcome(
                                     target_redacted=redact_identifier(friend_name),
                                     channel="douyin_card",
                                     accepted=True,
                                     reason="native_card_sent",
-                                )
+                                ),
+                                delivered=1,
                             )
                         else:
-                            total_failed += 1
-                            combined_outcomes.append(
+                            _tally(
                                 ShareTargetOutcome(
                                     target_redacted=redact_identifier(friend_name),
                                     channel="douyin_card",
                                     accepted=False,
                                     reason=card_error or "card_share_failed",
-                                )
+                                ),
+                                failed=1,
                             )
                     except CaptchaError as exc:
                         await self.store.open_circuit(
@@ -495,14 +516,14 @@ class ProactiveBrowseOrchestrator:
                             cooldown_seconds=self.proactive_config.captcha_cooldown_s,
                         )
                         fallback_recommended = False
-                        total_failed += 1
-                        combined_outcomes.append(
+                        _tally(
                             ShareTargetOutcome(
                                 target_redacted=redact_identifier(friend_name),
                                 channel="douyin_card",
                                 accepted=False,
                                 reason=f"captcha_tripped:{exc}",
-                            )
+                            ),
+                            failed=1,
                         )
                     except LoginWallError as exc:
                         await self.store.open_circuit(
@@ -511,25 +532,25 @@ class ProactiveBrowseOrchestrator:
                             cooldown_seconds=self.proactive_config.login_wall_cooldown_s,
                         )
                         fallback_recommended = False
-                        total_failed += 1
-                        combined_outcomes.append(
+                        _tally(
                             ShareTargetOutcome(
                                 target_redacted=redact_identifier(friend_name),
                                 channel="douyin_card",
                                 accepted=False,
                                 reason=f"login_wall:{exc}",
-                            )
+                            ),
+                            failed=1,
                         )
                     except Exception as exc:
                         card_error = f"card_exception:{type(exc).__name__}"
-                        total_failed += 1
-                        combined_outcomes.append(
+                        _tally(
                             ShareTargetOutcome(
                                 target_redacted=redact_identifier(friend_name),
                                 channel="douyin_card",
                                 accepted=False,
                                 reason=card_error,
-                            )
+                            ),
+                            failed=1,
                         )
 
                 # For strict card_only: fallback to plain link in /chat when configured & safe
@@ -546,17 +567,36 @@ class ProactiveBrowseOrchestrator:
                         link_msg = f"{title_prefix}\n{canonical_url}".strip()
                         sent_link = await self.dm_client.send_text(friend_name, link_msg)
                         if sent_link:
-                            total_delivered += 1
-                            combined_outcomes.append(
+                            _tally(
                                 ShareTargetOutcome(
                                     target_redacted=redact_identifier(friend_name),
                                     channel="douyin_link_fallback",
                                     accepted=True,
                                     reason="card_fallback_link_sent",
-                                )
+                                ),
+                                delivered=1,
+                            )
+                        else:
+                            _tally(
+                                ShareTargetOutcome(
+                                    target_redacted=redact_identifier(friend_name) or "douyin_friend",
+                                    channel="douyin_link_fallback",
+                                    accepted=False,
+                                    reason="card_fallback_link_rejected",
+                                ),
+                                failed=1,
                             )
                     except Exception as exc:
                         logger.warning("Douyin card_only link fallback failed: %s", exc)
+                        _tally(
+                            ShareTargetOutcome(
+                                target_redacted=redact_identifier(friend_name) or "douyin_friend",
+                                channel="douyin_link_fallback",
+                                accepted=False,
+                                reason=f"card_fallback_exception:{type(exc).__name__}",
+                            ),
+                            failed=1,
+                        )
 
             # 1b. Douyin DM companion commentary (for message_only & card_and_message)
             if dy_mode in ("message_only", "card_and_message"):
@@ -577,15 +617,12 @@ class ProactiveBrowseOrchestrator:
                     extra_context_note=dy_note,
                     administrator_test=administrator_test,
                 )
-                total_delivered += dy_msg_out.delivered_count
-                total_skipped += dy_msg_out.skipped_count
-                total_failed += dy_msg_out.failed_count
-                if dy_msg_out.outcomes:
-                    for item in dy_msg_out.outcomes:
+                dy_outcomes = list(dy_msg_out.outcomes or [])
+                if dy_outcomes:
+                    for item in dy_outcomes:
                         item.channel = f"douyin:{item.channel}"
-                        combined_outcomes.append(item)
                 else:
-                    combined_outcomes.append(
+                    dy_outcomes = [
                         ShareTargetOutcome(
                             target_redacted=redact_identifier(friend_name) or "douyin",
                             channel=f"douyin:{dy_msg_out.channel}",
@@ -593,7 +630,13 @@ class ProactiveBrowseOrchestrator:
                             skipped=not dy_msg_out.accepted and dy_msg_out.failed_count == 0,
                             reason=dy_msg_out.reason,
                         )
-                    )
+                    ]
+                _tally(
+                    outcomes=dy_outcomes,
+                    delivered=dy_msg_out.delivered_count,
+                    skipped=dy_msg_out.skipped_count,
+                    failed=dy_msg_out.failed_count,
+                )
 
         # ------------------------------------------------------------------
         # Step 2: QQ Channel (media download always cleaned up in finally!)
@@ -606,20 +649,22 @@ class ProactiveBrowseOrchestrator:
             if qq_mode in ("video_only", "video_and_message"):
                 qq_media_out = await self._send_qq_media_with_cleanup(digest=digest, media=media)
                 qq_media_sent = qq_media_out.accepted
-                total_delivered += qq_media_out.delivered_count
-                total_skipped += qq_media_out.skipped_count
-                total_failed += qq_media_out.failed_count
-                if qq_media_out.outcomes:
-                    combined_outcomes.extend(qq_media_out.outcomes)
-                else:
-                    combined_outcomes.append(
+                qq_media_outcomes = list(qq_media_out.outcomes or [])
+                if not qq_media_outcomes:
+                    qq_media_outcomes = [
                         ShareTargetOutcome(
                             target_redacted="qq",
                             channel="qq_media",
                             accepted=False,
                             reason=qq_media_out.reason,
                         )
-                    )
+                    ]
+                _tally(
+                    outcomes=qq_media_outcomes,
+                    delivered=qq_media_out.delivered_count,
+                    skipped=qq_media_out.skipped_count,
+                    failed=qq_media_out.failed_count,
+                )
 
             if qq_mode in ("message_only", "video_and_message"):
                 context_bits: list[str] = []
@@ -637,15 +682,12 @@ class ProactiveBrowseOrchestrator:
                     extra_context_note=qq_note,
                     administrator_test=administrator_test,
                 )
-                total_delivered += qq_msg_out.delivered_count
-                total_skipped += qq_msg_out.skipped_count
-                total_failed += qq_msg_out.failed_count
-                if qq_msg_out.outcomes:
-                    for item in qq_msg_out.outcomes:
+                qq_msg_outcomes = list(qq_msg_out.outcomes or [])
+                if qq_msg_outcomes:
+                    for item in qq_msg_outcomes:
                         item.channel = f"qq:{item.channel}"
-                        combined_outcomes.append(item)
                 else:
-                    combined_outcomes.append(
+                    qq_msg_outcomes = [
                         ShareTargetOutcome(
                             target_redacted="qq",
                             channel=f"qq:{qq_msg_out.channel}",
@@ -653,7 +695,13 @@ class ProactiveBrowseOrchestrator:
                             skipped=not qq_msg_out.accepted and qq_msg_out.failed_count == 0,
                             reason=qq_msg_out.reason,
                         )
-                    )
+                    ]
+                _tally(
+                    outcomes=qq_msg_outcomes,
+                    delivered=qq_msg_out.delivered_count,
+                    skipped=qq_msg_out.skipped_count,
+                    failed=qq_msg_out.failed_count,
+                )
 
         channel_label = "+".join(active_channels) if active_channels else "none"
         if total_delivered > 0:
